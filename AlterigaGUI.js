@@ -9,15 +9,6 @@
 
   const MAX_QUICK_SLOTS = 2;
 
-  const DEFAULT_TABS = [
-    { id: 'world', iconUrl: '', noticeText: '', noticeDuration: 5000 },
-    { id: 'powers', iconUrl: '', noticeText: '', noticeDuration: 5000 },
-    { id: 'creatures', iconUrl: '', noticeText: '', noticeDuration: 5000 },
-    { id: 'kingdoms', iconUrl: '', noticeText: '', noticeDuration: 5000 },
-    { id: 'items', iconUrl: '', noticeText: '', noticeDuration: 5000 },
-    { id: 'info', iconUrl: '', noticeText: '', noticeDuration: 5000 },
-  ];
-
   function createPixelArtDataUrl(drawFn, size = 32) {
     const c = document.createElement('canvas');
     c.width = size;
@@ -603,9 +594,9 @@
       this.defaultNoticeDuration = Number.isFinite(options.defaultNoticeDuration) ? options.defaultNoticeDuration : 5000;
       this.maxQuickSlots = MAX_QUICK_SLOTS;
       const rawTabs = options.tabs || options.categories;
-      this.tabs = rawTabs
-        ? rawTabs.filter((t) => t.id !== this.mainTabId).map((t) => ({ ...t }))
-        : DEFAULT_TABS.map((t) => ({ ...t }));
+      this.tabs = Array.isArray(rawTabs)
+        ? rawTabs.filter((t) => t && t.id && t.id !== this.mainTabId).map((t) => ({ ...t }))
+        : [];
       this.categories = this.tabs;
       this.tabMeta = new Map();
       for (const tab of this.tabs) {
@@ -671,6 +662,70 @@
       const activeUrl = box.dataset.activeIconUrl || '';
       const finalUrl = isActive && activeUrl ? activeUrl : baseUrl;
       this._applyIconUrl(box, finalUrl, box.dataset.powerId || box.dataset.quickIndex || '');
+    }
+
+    _createTabButton(tab) {
+      const tabBtn = document.createElement('button');
+      tabBtn.type = 'button';
+      tabBtn.className = 'alt-tab-btn';
+      tabBtn.dataset.tabId = tab.id;
+      tabBtn.dataset.categoryId = tab.id;
+      if (tab.id === this.activeTabId) tabBtn.classList.add('active');
+      this._applyIconUrl(tabBtn, tab.iconUrl, tab.id);
+      tabBtn.addEventListener('click', () => {
+        if (this.activeTabId === tab.id) {
+          this.goToMainTab();
+        } else {
+          this.selectTab(tab.id);
+        }
+      });
+      return tabBtn;
+    }
+
+    addTab(tabConfig = {}, index = null) {
+      if (!tabConfig || !tabConfig.id || tabConfig.id === this.mainTabId) return null;
+      if (this.tabButtons.has(tabConfig.id)) {
+        this.removeTab(tabConfig.id);
+      }
+      const tab = {
+        id: tabConfig.id,
+        iconUrl: tabConfig.iconUrl || '',
+        noticeText: tabConfig.noticeText || '',
+        noticeDuration: Number.isFinite(tabConfig.noticeDuration) ? tabConfig.noticeDuration : this.defaultNoticeDuration,
+      };
+      this.tabMeta.set(tab.id, {
+        noticeText: tab.noticeText,
+        noticeDuration: tab.noticeDuration,
+      });
+
+      const tabBtn = this._createTabButton(tab);
+      if (Number.isInteger(index) && index >= 0 && index < this.tabs.length) {
+        this.tabs.splice(index, 0, tab);
+        const refTab = this.tabs[index + 1];
+        const refBtn = refTab ? this.tabButtons.get(refTab.id) : null;
+        this.tabsBar.insertBefore(tabBtn, refBtn || null);
+      } else {
+        this.tabs.push(tab);
+        this.tabsBar.appendChild(tabBtn);
+      }
+      this.tabButtons.set(tab.id, tabBtn);
+      return tabBtn;
+    }
+
+    removeTab(tabId) {
+      if (!tabId || tabId === this.mainTabId) return false;
+      const idx = this.tabs.findIndex((t) => t.id === tabId);
+      if (idx !== -1) this.tabs.splice(idx, 1);
+      const btn = this.tabButtons.get(tabId);
+      if (btn && btn.parentNode) btn.parentNode.removeChild(btn);
+      this.tabButtons.delete(tabId);
+      this.tabMeta.delete(tabId);
+      this.tabPowers.delete(tabId);
+      this.registeredSubCategories.delete(tabId);
+      if (this.activeTabId === tabId) {
+        this.goToMainTab();
+      }
+      return true;
     }
 
     showNotice(text, durationMs) {
@@ -758,6 +813,34 @@
       if (this.activeTabId === tabId) {
         this.renderTabPowers(tabId);
       }
+    }
+
+    removeSubCategory(tabId, subCategoryId, removeItems = false) {
+      if (!tabId || !subCategoryId) return false;
+      const extra = this.registeredSubCategories.get(tabId);
+      if (extra) extra.delete(subCategoryId);
+
+      const items = this.tabPowers.get(tabId);
+      if (Array.isArray(items)) {
+        if (removeItems) {
+          const nextItems = items.filter((it) => (it.subCategory || this.defaultSubCategoryId) !== subCategoryId);
+          this.tabPowers.set(tabId, nextItems);
+        } else {
+          for (const it of items) {
+            if ((it.subCategory || this.defaultSubCategoryId) === subCategoryId) {
+              it.subCategory = this.defaultSubCategoryId;
+            }
+          }
+        }
+      }
+
+      if (this.activeSubCategoryFilter === subCategoryId) {
+        this.activeSubCategoryFilter = null;
+      }
+      if (this.activeTabId === tabId) {
+        this.renderTabPowers(tabId);
+      }
+      return true;
     }
 
     getSubCategories(tabId = this.activeTabId) {
@@ -859,6 +942,49 @@
       }
     }
 
+    addPower(tabId, item = {}, index = null) {
+      if (!tabId || !item) return null;
+      const list = this.tabPowers.get(tabId) || [];
+      const normalized = {
+        ...item,
+        id: item.id || `power-${Date.now()}-${list.length + 1}`,
+        subCategory: item.subCategory || this.defaultSubCategoryId,
+      };
+      if (Number.isInteger(index) && index >= 0 && index < list.length) {
+        list.splice(index, 0, normalized);
+      } else {
+        list.push(normalized);
+      }
+      this.tabPowers.set(tabId, list);
+      if (this.activeTabId === tabId) {
+        this.renderTabPowers(tabId);
+      }
+      return normalized.id;
+    }
+
+    removePower(powerId) {
+      if (!powerId) return false;
+      let removed = false;
+      for (const [tabId, list] of this.tabPowers.entries()) {
+        const next = list.filter((it) => it.id !== powerId);
+        if (next.length !== list.length) {
+          this.tabPowers.set(tabId, next);
+          removed = true;
+        }
+      }
+      const box = this.powerBoxes.get(powerId);
+      if (box) {
+        if (box.parentNode) box.parentNode.removeChild(box);
+        this.powerBoxes.delete(powerId);
+        removed = true;
+      }
+      if (this.selectedPowerId === powerId) {
+        this.selectedPowerId = null;
+      }
+      this.updateArrowVisibility();
+      return removed;
+    }
+
     setCategoryPowers(categoryId, items = []) {
       this.setTabPowers(categoryId, items);
     }
@@ -929,19 +1055,7 @@
       this.tabsBar.className = 'alt-tabs-bar';
 
       for (const tab of this.tabs) {
-        const tabBtn = document.createElement('button');
-        tabBtn.type = 'button';
-        tabBtn.className = 'alt-tab-btn';
-        tabBtn.dataset.tabId = tab.id;
-        tabBtn.dataset.categoryId = tab.id;
-        this._applyIconUrl(tabBtn, tab.iconUrl, tab.id);
-        tabBtn.addEventListener('click', () => {
-          if (this.activeTabId === tab.id) {
-            this.goToMainTab();
-          } else {
-            this.selectTab(tab.id);
-          }
-        });
+        const tabBtn = this._createTabButton(tab);
         this.tabsBar.appendChild(tabBtn);
         this.tabButtons.set(tab.id, tabBtn);
       }
@@ -1191,7 +1305,7 @@
   }
 
   global.AlterigaUI = {
-    version: '2.0.0',
+    version: '2.2.0',
     palette: PALETTE,
     maxQuickSlots: MAX_QUICK_SLOTS,
     createHUD(options) {
